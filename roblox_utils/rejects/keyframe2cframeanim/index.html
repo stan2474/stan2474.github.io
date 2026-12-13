@@ -1,0 +1,326 @@
+<html lang="en"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>roblox_keyframes::to_cframe_animation</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <style>
+    body {
+      font-family: "Courier New", Courier, monospace;
+      background-color: #121212;
+      color: #e0e0e0;
+      line-height: 1.6;
+      margin: 0;
+      padding: 2em;
+    }
+
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+
+    h1,
+    h2 {
+      font-weight: normal;
+      border-bottom: 1px solid #444;
+      padding-bottom: 0.3em;
+      margin-top: 1.5em;
+      margin-bottom: 1em;
+    }
+
+    hr {
+      border: none;
+      border-top: 1px solid #444;
+      margin: 2em 0;
+    }
+
+    .drop-zone {
+      border: 2px dashed #444;
+      padding: 3em;
+      text-align: center;
+      cursor: pointer;
+      margin-bottom: 1em;
+      transition: border-color 0.2s, background-color 0.2s;
+    }
+
+    .drop-zone.dragover {
+      border-color: #888;
+      background-color: #1a1a1a;
+    }
+
+    button,
+    .btn {
+      font-family: inherit;
+      font-size: 1em;
+      padding: 0.5em 1em;
+      background-color: #2a2a2a;
+      color: #e0e0e0;
+      border: 1px solid #555;
+      cursor: pointer;
+      margin-right: 0.5em;
+      margin-top: 0.5em;
+    }
+
+    button:hover,
+    .btn:hover {
+      background-color: #333;
+      border-color: #777;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      background-color: #2a2a2a;
+      border-color: #555;
+    }
+
+    .status-text.ready {
+      color: #81c784;
+    }
+
+    .status-text.error {
+      color: #e57373;
+    }
+
+    .console-window {
+      background-color: #0d0d0d;
+      border: 1px solid #444;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .console-header {
+      background-color: #2a2a2a;
+      padding: 4px 8px;
+      font-size: 0.8em;
+      color: #aaa;
+      border-bottom: 1px solid #444;
+      text-transform: lowercase;
+    }
+
+    .console {
+      width: 100%;
+      box-sizing: border-box;
+      height: 220px;
+      font-family: "Courier New", monospace;
+      font-size: 0.9em;
+      color: #ccc;
+      padding: 0.5em;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .log-entry {
+      margin-bottom: 2px;
+    }
+
+    .footer {
+      margin-top: 2em;
+      font-size: 0.9em;
+      color: #777;
+      text-align: center;
+    }
+
+    a {
+      color: #aaccff;
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="container">
+    <a href="/roblox_utils" class="back-link">← back to home</a>
+    <h1>roblox_keyframes::to_cframe_animation</h1>
+    <p>a utility to convert roblox keyframesequences (what animations are composed of) into cframe animation modules</p>
+
+    <div id="drop-zone" class="drop-zone" tabindex="0">
+      <p id="drop-hint">drag &amp; drop .rbxm, .rbxmx or .zip files (containing .rbxm or .rbxmx's) here, or click to choose.</p>
+      <p id="filename"></p>
+    </div>
+
+    <input id="fileinput" type="file" accept=".rbxm,.rbxmx,.zip" multiple style="display:none">
+    <button id="choosebtn">choose files</button>
+    <button id="convertbtn" disabled>convert &amp; download</button>
+    <p id="status">status: <span id="status-text" class="status-text">loading wasm…</span></p>
+
+    <hr>
+
+    <h2>console</h2>
+    <div class="console-window">
+      <div class="console-header"><span>output</span></div>
+      <div id="console" class="console" tabindex="0"></div>
+    </div>
+
+  </div>
+
+  <script type="module">
+    import initWasm, { convert_rbxm, convert_zip } from './keyframe2cframeanim.js';
+
+    const activeConsole = document.getElementById('console');
+
+    function appendConsole(msg) {
+      if (!activeConsole) return;
+      const entry = document.createElement('div');
+      entry.className = 'log-entry';
+      const textContent = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      entry.textContent = `> ${textContent}`;
+      activeConsole.appendChild(entry);
+      activeConsole.scrollTop = activeConsole.scrollHeight;
+    }
+
+    const origConsole = { log: console.log.bind(console), warn: console.warn.bind(console), error: console.error.bind(console) };
+    console.log = function (...a) { origConsole.log(...a); a.forEach(x => appendConsole(x)) };
+    console.warn = function (...a) { origConsole.warn(...a); a.forEach(x => appendConsole(x)) };
+    console.error = function (...a) { origConsole.error(...a); a.forEach(x => appendConsole(x)) };
+
+    function downloadFile(data, filename) {
+      const blob = (data instanceof Blob) ? data : new Blob([data], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    const converter = {
+      dropHint: document.getElementById('drop-hint'),
+      filenameEl: document.getElementById('filename'),
+      drop: document.getElementById('drop-zone'),
+      chooseBtn: document.getElementById('choosebtn'),
+      fileInput: document.getElementById('fileinput'),
+      convertBtn: document.getElementById('convertbtn'),
+      statusText: document.getElementById('status-text'),
+      currentFiles: [],
+      wasmReady: false,
+
+      init() {
+        this.drop.addEventListener('click', () => this.fileInput.click());
+        this.chooseBtn.addEventListener('click', () => this.fileInput.click());
+        this.fileInput.addEventListener('change', (e) => this.handleFileChange(e));
+        this.drop.addEventListener('dragover', (e) => { e.preventDefault(); this.drop.classList.add('dragover'); });
+        this.drop.addEventListener('dragleave', () => this.drop.classList.remove('dragover'));
+        this.drop.addEventListener('drop', (e) => { e.preventDefault(); this.drop.classList.remove('dragover'); this.handleFileDrop(e); });
+        this.convertBtn.addEventListener('click', () => this.runConversion());
+      },
+
+      setFile(files) {
+        if (files && files.length > 0) {
+          this.currentFiles = Array.from(files);
+          if (this.currentFiles.length > 1) {
+            this.filenameEl.textContent = `${this.currentFiles.length} files selected`;
+          } else {
+            this.filenameEl.textContent = this.currentFiles[0].name;
+          }
+          this.dropHint.style.display = 'none';
+          this.convertBtn.disabled = !this.wasmReady;
+          this.statusText.textContent = 'ready';
+          this.statusText.className = 'status-text ready';
+        } else {
+          this.currentFiles = [];
+          this.filenameEl.textContent = '';
+          this.dropHint.style.display = 'block';
+          this.convertBtn.disabled = true;
+          this.statusText.textContent = 'idle';
+          this.statusText.className = 'status-text';
+        }
+      },
+
+      handleFileChange(e) {
+        this.setFile(e.target.files);
+      },
+
+      handleFileDrop(e) {
+        this.setFile(e.dataTransfer.files);
+      },
+
+      isZipFile(file) {
+        return file.name.toLowerCase().endsWith('.zip');
+      },
+
+      outLuaName(name) {
+        return name.replace(/\.(rbxm|rbxmx)$/i, '.lua');
+      },
+
+      async runConversion() {
+        if (!this.currentFiles || this.currentFiles.length === 0) { alert('please select a file first'); return; }
+        activeConsole.innerHTML = '';
+
+        try {
+          this.statusText.textContent = 'processing...';
+          this.statusText.className = 'status-text';
+
+          if (this.currentFiles.length === 1 && this.isZipFile(this.currentFiles[0])) {
+            const file = this.currentFiles[0];
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const out = convert_zip(bytes);
+            const outname = file.name.replace(/\.zip$/i, '_converted.zip');
+            console.log(`converted zip ${file.name}`);
+            downloadFile(out, outname);
+          } else if (this.currentFiles.length === 1) {
+            const file = this.currentFiles[0];
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const lua = convert_rbxm(bytes);
+            const outname = this.outLuaName(file.name);
+            console.log(`converted ${file.name} successfully`);
+            downloadFile(new Blob([lua], { type: 'text/plain' }), outname);
+          } else {
+            this.statusText.textContent = `processing 1/${this.currentFiles.length}...`;
+            const zip = new JSZip();
+            for (let i = 0; i < this.currentFiles.length; i++) {
+              const file = this.currentFiles[i];
+              this.statusText.textContent = `processing ${i + 1}/${this.currentFiles.length}...`;
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              zip.file(this.isZipFile(file) ? file.name : file.name, bytes);
+            }
+            const packed = await zip.generateAsync({ type: 'uint8array' });
+            const out = convert_zip(packed);
+            console.log(`converted ${this.currentFiles.length} files`);
+            downloadFile(out, 'converted_animations.zip');
+          }
+
+          this.statusText.textContent = 'done!';
+          this.statusText.className = 'status-text ready';
+          setTimeout(() => {
+            if (this.statusText.textContent === 'done!') {
+              this.statusText.textContent = 'ready';
+              this.statusText.className = 'status-text ready';
+            }
+          }, 2000);
+
+        } catch (err) {
+          this.statusText.textContent = 'error!';
+          this.statusText.className = 'status-text error';
+          alert('' + (err && err.message ? err.message : String(err)));
+        }
+      }
+    };
+
+    async function main() {
+      try {
+        await initWasm();
+        converter.wasmReady = true;
+        converter.init();
+        if (converter.currentFiles.length > 0) {
+          converter.convertBtn.disabled = false;
+        }
+        converter.statusText.textContent = 'idle';
+      } catch (err) {
+        console.error('failed to initialize wasm module:', err);
+        converter.statusText.textContent = 'error!';
+        converter.statusText.className = 'status-text error';
+      }
+    }
+
+    main();
+  </script>
+
+</body></html>
